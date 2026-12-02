@@ -1316,12 +1316,28 @@
   };
 
   function applyQuickClean(presetKey) {
-    const preset = QUICK_CLEAN_PRESETS[presetKey];
-    if (!preset) return;
     if (state.lines.length === 0) {
       showToast("Load an LRC file first", "error");
       return;
     }
+
+    if (presetKey === "empty-lines") {
+      const before = state.lines.length;
+      const kept = state.lines.filter((line) => line.text.trim().length > 0);
+      const removed = before - kept.length;
+      if (removed === 0) {
+        showToast("No empty lyric lines found");
+        return;
+      }
+      pushUndoSnapshot();
+      state.lines = kept;
+      renderAll();
+      showToast(`Removed ${removed} empty ${removed === 1 ? "line" : "lines"}`, "success");
+      return;
+    }
+
+    const preset = QUICK_CLEAN_PRESETS[presetKey];
+    if (!preset) return;
 
     const snap = cloneSnapshot();
     let changedLines = 0;
