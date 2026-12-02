@@ -17,9 +17,14 @@
     undoStack: [],
     redoStack: [],
     ytVideoId: null,
+    videoPlatform: null, // "youtube" | "bilibili" | null
+    biliInfo: null,      // { bvid, aid, id, page }
     ytReady: false,
     ytPlaying: false,
     lastYtTime: 0,
+    biliBaseTime: 0,
+    biliStartWall: null,
+    searchVideoTab: "youtube", // "youtube" | "bilibili"
     lastFocusedRowId: null,
     lastCaretPos: null,
     splitModal: null, // { lineId, chars, splitIndex, splitTime }
@@ -53,6 +58,8 @@
     ytForm: document.getElementById("yt-form"),
     ytUrlInput: document.getElementById("yt-url-input"),
     videoPlaceholder: document.getElementById("video-placeholder"),
+    biliHintBar: document.getElementById("bili-hint-bar"),
+    btnBiliJumpNow: document.getElementById("btn-bili-jump-now"),
     hudLrcTime: document.getElementById("hud-lrc-time"),
     hudYtWrap: document.getElementById("hud-yt-wrap"),
     hudYtTime: document.getElementById("hud-yt-time"),
@@ -142,7 +149,15 @@
     btnSearchDone: document.getElementById("btn-search-done"),
     searchYtStatus: document.getElementById("search-yt-status"),
     searchLrcStatus: document.getElementById("search-lrc-status"),
+    tabSearchYt: document.getElementById("tab-search-yt"),
+    tabSearchBili: document.getElementById("tab-search-bili"),
     searchYtResults: document.getElementById("search-yt-results"),
+    searchBiliPanel: document.getElementById("search-bili-panel"),
+    searchBiliResults: document.getElementById("search-bili-results"),
+    linkBiliSearch: document.getElementById("link-bili-search"),
+    biliSearchQueryLabel: document.getElementById("bili-search-query-label"),
+    modalBiliLoadForm: document.getElementById("modal-bili-load-form"),
+    modalBiliInput: document.getElementById("modal-bili-input"),
     searchLrcResults: document.getElementById("search-lrc-results"),
     linkYtExternal: document.getElementById("link-yt-external"),
     linkLrcExternal: document.getElementById("link-lrc-external"),
@@ -150,6 +165,7 @@
     ytSettingsDrawer: document.getElementById("yt-settings-drawer"),
     ytApiKeyInput: document.getElementById("yt-api-key-input"),
     ytInstanceInput: document.getElementById("yt-instance-input"),
+    biliProxyInput: document.getElementById("bili-proxy-input"),
     btnYtSettingsSave: document.getElementById("btn-yt-settings-save"),
     searchPickedYt: document.getElementById("search-picked-yt"),
     searchPickedLrc: document.getElementById("search-picked-lrc"),
@@ -338,6 +354,7 @@
         !state.title.trim() &&
         !lrcText.trim() &&
         !state.ytVideoId &&
+        !state.biliInfo &&
         !ytUrl &&
         Math.abs(state.ytOffset) < 0.005;
       if (isEmpty) {
@@ -350,7 +367,9 @@
         lrcText,
         viewMode: state.viewMode,
         ytUrl,
+        videoPlatform: state.videoPlatform,
         ytVideoId: state.ytVideoId,
+        biliInfo: state.biliInfo,
         ytOffset: state.ytOffset,
         savedAt: Date.now(),
       };
@@ -384,7 +403,9 @@
     if (!data || typeof data !== "object") return false;
 
     const hasLyrics = typeof data.lrcText === "string" && data.lrcText.trim().length > 0;
-    const hasVideo = typeof data.ytVideoId === "string" && data.ytVideoId.length === 11;
+    const hasYtVideo = typeof data.ytVideoId === "string" && data.ytVideoId.length === 11;
+    const hasBiliVideo = data.videoPlatform === "bilibili" && data.biliInfo && (data.biliInfo.bvid || data.biliInfo.aid);
+    const hasVideo = hasYtVideo || hasBiliVideo;
     const hasTitle = typeof data.title === "string" && data.title.trim().length > 0;
     if (!hasLyrics && !hasVideo && !hasTitle) return false;
 
@@ -415,7 +436,10 @@
 
       renderAll();
 
-      if (hasVideo) {
+      if (hasBiliVideo) {
+        el.ytUrlInput.value = data.ytUrl || `https://www.bilibili.com/video/${data.biliInfo.id}`;
+        loadBilibiliVideo(data.biliInfo, { autoPlay: false, resetOffset: false });
+      } else if (hasYtVideo) {
         el.ytUrlInput.value = data.ytUrl || `https://youtu.be/${data.ytVideoId}`;
         createOrLoadYouTubePlayer(data.ytVideoId, { autoPlay: false, resetOffset: false });
       } else if (typeof data.ytUrl === "string" && data.ytUrl) {
@@ -430,25 +454,9 @@
     return true;
   }
 
-  function clearSession() {
-    const hasAnything =
-      state.lines.length > 0 ||
-      Boolean(state.ytVideoId) ||
-      Boolean(state.title.trim()) ||
-      el.rawTextarea.value.trim().length > 0 ||
-      el.ytUrlInput.value.trim().length > 0;
-    if (!hasAnything) return;
+  let biliIframe = null;
 
-    if (!window.confirm("Clear current lyrics, song title, and YouTube video?")) {
-      return;
-    }
-
-    if (saveSessionTimer !== null) {
-      clearTimeout(saveSessionTimer);
-      saveSessionTimer = null;
-    }
-
-    // Stop live HUD loop & tear down YouTube player cleanly
+  function teardownVideoPlayers() {
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -462,20 +470,50 @@
       }
       ytPlayer = null;
     }
-    // Ensure #yt-player mount element exists inside .video-wrapper
+    if (biliIframe) {
+      biliIframe.remove();
+      biliIframe = null;
+    }
     const wrapper = el.videoPlaceholder.parentElement;
     if (wrapper && !document.getElementById("yt-player")) {
       const mount = document.createElement("div");
       mount.id = "yt-player";
       wrapper.insertBefore(mount, el.videoPlaceholder);
     }
-
+    el.biliHintBar.hidden = true;
     pendingVideoId = null;
     pendingAutoPlay = false;
-    state.ytVideoId = null;
     state.ytReady = false;
     state.ytPlaying = false;
+    state.biliStartWall = null;
+  }
+
+  function clearSession() {
+    const hasAnything =
+      state.lines.length > 0 ||
+      Boolean(state.ytVideoId) ||
+      Boolean(state.biliInfo) ||
+      Boolean(state.title.trim()) ||
+      el.rawTextarea.value.trim().length > 0 ||
+      el.ytUrlInput.value.trim().length > 0;
+    if (!hasAnything) return;
+
+    if (!window.confirm("Clear current lyrics, song title, and video?")) {
+      return;
+    }
+
+    if (saveSessionTimer !== null) {
+      clearTimeout(saveSessionTimer);
+      saveSessionTimer = null;
+    }
+
+    teardownVideoPlayers();
+
+    state.videoPlatform = null;
+    state.ytVideoId = null;
+    state.biliInfo = null;
     state.lastYtTime = 0;
+    state.biliBaseTime = 0;
     state.ytOffset = 0;
 
     state.title = "";
@@ -568,9 +606,19 @@
   };
 
   function createOrLoadYouTubePlayer(videoId, { autoPlay = true, resetOffset = true } = {}) {
-    const isDifferentVideo = Boolean(state.ytVideoId && state.ytVideoId !== videoId);
+    const switchingFromBili = state.videoPlatform === "bilibili";
+    const isDifferentVideo =
+      switchingFromBili || Boolean(state.ytVideoId && state.ytVideoId !== videoId);
+
+    if (switchingFromBili) {
+      teardownVideoPlayers();
+      state.biliInfo = null;
+    }
+
+    state.videoPlatform = "youtube";
     state.ytVideoId = videoId;
     el.videoPlaceholder.hidden = true;
+    el.biliHintBar.hidden = true;
 
     if (resetOffset && isDifferentVideo) {
       state.ytOffset = 0;
@@ -649,7 +697,111 @@
     });
   }
 
+  // =========================================================================
+  // Bilibili Embedded Player + Sync Clock
+  // =========================================================================
+  function sendBiliCommand(payload) {
+    if (biliIframe && biliIframe.contentWindow) {
+      try {
+        biliIframe.contentWindow.postMessage(JSON.stringify(payload), "*");
+      } catch {
+        // Ignore cross-origin postMessage errors
+      }
+    }
+  }
+
+  function buildBiliEmbedUrl(info, { startTime = 0, autoPlay = false } = {}) {
+    const params = new URLSearchParams();
+    if (info.bvid) params.set("bvid", info.bvid);
+    else if (info.aid) params.set("aid", info.aid);
+    params.set("page", String(info.page || 1));
+    params.set("danmaku", "0");
+    params.set("high_quality", "1");
+    params.set("autoplay", autoPlay ? "1" : "0");
+    if (startTime >= 1) {
+      params.set("t", String(Math.floor(startTime)));
+    }
+    return `https://player.bilibili.com/player.html?${params.toString()}`;
+  }
+
+  function loadBilibiliVideo(info, { startTime = 0, autoPlay = false, resetOffset = true } = {}) {
+    if (!info || (!info.bvid && !info.aid)) return;
+    const prevId = state.biliInfo?.id;
+    const isDifferentVideo = state.videoPlatform !== "bilibili" || (prevId && prevId !== info.id);
+
+    teardownVideoPlayers();
+
+    state.videoPlatform = "bilibili";
+    state.ytVideoId = null;
+    state.biliInfo = { ...info };
+    state.biliBaseTime = Math.max(0, startTime);
+    state.lastYtTime = state.biliBaseTime;
+    state.biliStartWall = autoPlay ? performance.now() : null;
+    state.ytPlaying = autoPlay;
+    state.ytReady = true;
+
+    if (resetOffset && isDifferentVideo) {
+      state.ytOffset = 0;
+      updateYtOffsetUi();
+    }
+
+    const wrapper = el.videoPlaceholder.parentElement;
+    biliIframe = document.createElement("iframe");
+    biliIframe.src = buildBiliEmbedUrl(info, { startTime, autoPlay });
+    biliIframe.setAttribute("scrolling", "no");
+    biliIframe.setAttribute("frameborder", "0");
+    biliIframe.setAttribute("allowfullscreen", "true");
+    biliIframe.setAttribute("allow", "autoplay; fullscreen");
+    wrapper.insertBefore(biliIframe, el.videoPlaceholder);
+
+    el.videoPlaceholder.hidden = true;
+    el.biliHintBar.hidden = false;
+    el.btnPlayPause.disabled = false;
+    updatePlayButton();
+    startTimeLoop();
+    updateHeaderButtons();
+    saveSessionNow();
+
+    if (!isRestoringSession && startTime === 0) {
+      showToast(`已加载 B站视频 ${info.id} — 点击视频播放后按 Space 启动同步计时`, "success");
+    }
+  }
+
+  function loadVideoFromInput(rawInput) {
+    const bili = window.LrcStudioSearch?.parseBilibiliInput?.(rawInput);
+    if (bili) {
+      if (bili.isShortLink) {
+        showToast("b23.tv 短链无法在纯静态网页直接解析，请在浏览器打开后复制带 BV 号的链接", "error");
+        return false;
+      }
+      el.ytUrlInput.value = `https://www.bilibili.com/video/${bili.id}${bili.page > 1 ? `?p=${bili.page}` : ""}`;
+      loadBilibiliVideo(bili, { startTime: 0, autoPlay: false, resetOffset: true });
+      return true;
+    }
+
+    const ytId = extractYouTubeId(rawInput);
+    if (ytId) {
+      createOrLoadYouTubePlayer(ytId, { autoPlay: true, resetOffset: true });
+      return true;
+    }
+
+    showToast("无法识别链接：请粘贴 YouTube 链接 或 B站链接 / BV号", "error");
+    return false;
+  }
+
   function getRawYtTime() {
+    if (state.videoPlatform === "bilibili") {
+      if (state.ytPlaying && state.biliStartWall !== null) {
+        const rate = Number(el.playbackRate.value) || 1;
+        const elapsed = ((performance.now() - state.biliStartWall) / 1000) * rate;
+        const t = Math.max(0, state.biliBaseTime + elapsed);
+        state.lastYtTime = t;
+        return t;
+      }
+      state.lastYtTime = state.biliBaseTime;
+      return state.biliBaseTime;
+    }
+
     if (ytPlayer && state.ytReady && typeof ytPlayer.getCurrentTime === "function") {
       const t = ytPlayer.getCurrentTime();
       if (Number.isFinite(t)) {
@@ -665,18 +817,42 @@
   }
 
   function playVideo() {
+    if (state.videoPlatform === "bilibili") {
+      if (!state.ytPlaying) {
+        state.biliStartWall = performance.now();
+        state.ytPlaying = true;
+        updatePlayButton();
+        sendBiliCommand({ type: "play" });
+      }
+      return;
+    }
     if (!ytPlayer || !state.ytReady) return;
     ytPlayer.playVideo();
   }
 
   function pauseVideo() {
+    if (state.videoPlatform === "bilibili") {
+      if (state.ytPlaying) {
+        state.biliBaseTime = getRawYtTime();
+        state.biliStartWall = null;
+        state.ytPlaying = false;
+        updatePlayButton();
+        sendBiliCommand({ type: "pause" });
+      }
+      return;
+    }
     if (!ytPlayer || !state.ytReady) return;
     ytPlayer.pauseVideo();
   }
 
   function togglePlayPause() {
+    if (state.videoPlatform === "bilibili") {
+      if (state.ytPlaying) pauseVideo();
+      else playVideo();
+      return;
+    }
     if (!ytPlayer || !state.ytReady) {
-      showToast("Load a YouTube video first", "error");
+      showToast("Load a YouTube or Bilibili video first", "error");
       return;
     }
     if (state.ytPlaying) {
@@ -687,6 +863,15 @@
   }
 
   function seekRelative(deltaSec) {
+    if (state.videoPlatform === "bilibili") {
+      const target = Math.max(0, getRawYtTime() + deltaSec);
+      state.biliBaseTime = target;
+      if (state.ytPlaying) state.biliStartWall = performance.now();
+      state.lastYtTime = target;
+      sendBiliCommand({ type: "seek", time: target, play: state.ytPlaying });
+      updateLiveHud();
+      return;
+    }
     if (!ytPlayer || !state.ytReady) return;
     const target = Math.max(0, getRawYtTime() + deltaSec);
     ytPlayer.seekTo(target, true);
@@ -695,8 +880,14 @@
   }
 
   function seekToLrcTime(lrcTime, autoPlay = true) {
+    if (state.videoPlatform === "bilibili" && state.biliInfo) {
+      const targetSec = Math.max(0, lrcTime + state.ytOffset);
+      loadBilibiliVideo(state.biliInfo, { startTime: targetSec, autoPlay, resetOffset: false });
+      updateLiveHud();
+      return;
+    }
     if (!ytPlayer || !state.ytReady) {
-      showToast("Load a YouTube video first", "error");
+      showToast("Load a YouTube or Bilibili video first", "error");
       return;
     }
     const targetYt = Math.max(0, lrcTime + state.ytOffset);
@@ -929,6 +1120,7 @@
     const hasSession =
       hasLines ||
       Boolean(state.ytVideoId) ||
+      Boolean(state.biliInfo) ||
       Boolean(state.title.trim()) ||
       el.ytUrlInput.value.trim().length > 0;
     el.btnUndo.disabled = state.undoStack.length === 0;
@@ -1554,6 +1746,83 @@
     window.focus();
   }
 
+  function setSearchVideoTab(tab) {
+    state.searchVideoTab = tab === "bilibili" ? "bilibili" : "youtube";
+    const isBili = state.searchVideoTab === "bilibili";
+    el.tabSearchYt.classList.toggle("active", !isBili);
+    el.tabSearchYt.setAttribute("aria-selected", String(!isBili));
+    el.tabSearchBili.classList.toggle("active", isBili);
+    el.tabSearchBili.setAttribute("aria-selected", String(isBili));
+    el.searchYtResults.hidden = isBili;
+    el.searchBiliPanel.hidden = !isBili;
+
+    if (lastSearchQuery) {
+      el.linkYtExternal.href = isBili
+        ? `https://search.bilibili.com/all?keyword=${encodeURIComponent(lastSearchQuery)}`
+        : `https://www.youtube.com/results?search_query=${encodeURIComponent(lastSearchQuery)}`;
+      el.linkYtExternal.textContent = isBili ? "打开 B站 ↗" : "Open YT ↗";
+    }
+  }
+
+  function renderBiliProxyResults(items, query) {
+    el.searchBiliResults.innerHTML = "";
+    if (!items || items.length === 0) return;
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const card = document.createElement("div");
+      card.className = `yt-result-item${state.biliInfo?.bvid === item.bvid ? " selected" : ""}`;
+
+      const thumbWrap = document.createElement("div");
+      thumbWrap.className = "yt-thumb-wrap";
+      if (item.thumbnail) {
+        const img = document.createElement("img");
+        img.src = item.thumbnail;
+        img.alt = item.title;
+        img.referrerPolicy = "no-referrer";
+        img.loading = "lazy";
+        thumbWrap.appendChild(img);
+      }
+      const dur = formatDurationShort(item.durationSec);
+      if (dur) {
+        const durBadge = document.createElement("span");
+        durBadge.className = "yt-dur-badge";
+        durBadge.textContent = dur;
+        thumbWrap.appendChild(durBadge);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "yt-result-meta";
+      const titleEl = document.createElement("div");
+      titleEl.className = "yt-result-title";
+      titleEl.textContent = item.title;
+      titleEl.title = item.title;
+      const chanEl = document.createElement("div");
+      chanEl.className = "yt-result-channel";
+      chanEl.textContent = `${item.author} · ${item.bvid}`;
+      meta.appendChild(titleEl);
+      meta.appendChild(chanEl);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm btn-primary";
+      btn.textContent = "加载 B站";
+      btn.addEventListener("click", () => {
+        el.ytUrlInput.value = `https://www.bilibili.com/video/${item.bvid}`;
+        loadBilibiliVideo({ bvid: item.bvid, aid: null, id: item.bvid, page: 1 }, { autoPlay: false, resetOffset: true });
+        if (!state.title.trim()) setSongTitle(query);
+        el.searchPickedYt.textContent = `B站: ✓ ${item.bvid}`;
+        el.searchPickedYt.classList.add("ok");
+      });
+
+      card.appendChild(thumbWrap);
+      card.appendChild(meta);
+      card.appendChild(btn);
+      frag.appendChild(card);
+    }
+    el.searchBiliResults.appendChild(frag);
+  }
+
   function runDualSearch(rawQuery) {
     const query = String(rawQuery || "").trim();
     if (!query) {
@@ -1568,17 +1837,22 @@
 
     el.globalSearchInput.value = query;
     el.modalSearchInput.value = query;
-    el.linkYtExternal.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+    el.biliSearchQueryLabel.textContent = query;
+    el.linkBiliSearch.href = `https://search.bilibili.com/all?keyword=${encodeURIComponent(query)}`;
     el.linkLrcExternal.href = "https://lrclib.net/";
+    el.modalBiliInput.value = "";
+    el.searchBiliResults.innerHTML = "";
+    setSearchVideoTab(state.searchVideoTab);
     el.searchModal.hidden = false;
 
-    // Populate saved YouTube settings inputs
+    // Populate saved settings inputs
     const savedYt = window.LrcStudioSearch.getSavedYouTubeSettings();
     el.ytApiKeyInput.value = savedYt.apiKey;
     el.ytInstanceInput.value = savedYt.customInstance;
+    el.biliProxyInput.value = savedYt.biliProxy || "";
 
     // Reset loading & selection status for the new search
-    el.searchPickedYt.textContent = "YouTube: not selected";
+    el.searchPickedYt.textContent = "Video: not selected";
     el.searchPickedYt.classList.remove("ok");
     el.searchPickedLrc.textContent = "LRCLIB: not selected";
     el.searchPickedLrc.classList.remove("ok");
@@ -1586,6 +1860,16 @@
     el.searchLrcStatus.textContent = "Searching...";
     el.searchYtResults.innerHTML = `<div class="search-state-msg">Searching YouTube for “${escapeHtml(query)}”...</div>`;
     el.searchLrcResults.innerHTML = `<div class="search-state-msg">Searching lrclib.net for “${escapeHtml(query)}”...</div>`;
+
+    // Optional: query custom Bilibili search proxy if configured
+    if (savedYt.biliProxy) {
+      window.LrcStudioSearch.searchBilibili(query, signal)
+        .then(({ items }) => {
+          if (signal.aborted) return;
+          renderBiliProxyResults(items, query);
+        })
+        .catch(() => {});
+    }
 
     // 1. Search LRCLIB
     window.LrcStudioSearch.searchLrclib(query, signal)
@@ -2342,16 +2626,17 @@
     el.btnDownloadLrc.addEventListener("click", downloadLrc);
     el.btnGenerateVideo.addEventListener("click", openAndGenerateVideo);
 
-    // YouTube loader
+    // Video loader (auto-detects YouTube & Bilibili)
     el.ytForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      const id = extractYouTubeId(el.ytUrlInput.value);
-      if (!id) {
-        showToast("Could not recognize YouTube URL or video ID", "error");
-        return;
-      }
       el.ytUrlInput.blur();
-      createOrLoadYouTubePlayer(id);
+      loadVideoFromInput(el.ytUrlInput.value);
+    });
+    el.btnBiliJumpNow.addEventListener("click", () => {
+      if (state.videoPlatform === "bilibili" && state.biliInfo) {
+        const now = getRawYtTime();
+        loadBilibiliVideo(state.biliInfo, { startTime: now, autoPlay: true, resetOffset: false });
+      }
     });
 
     // Transport controls
@@ -2517,11 +2802,49 @@
       window.LrcStudioSearch.saveYouTubeSettings({
         apiKey: el.ytApiKeyInput.value,
         customInstance: el.ytInstanceInput.value,
+        biliProxy: el.biliProxyInput.value,
       });
       el.ytSettingsDrawer.hidden = true;
-      showToast("Saved YouTube search settings", "success");
+      showToast("Saved search settings", "success");
       if (lastSearchQuery) {
         runDualSearch(lastSearchQuery);
+      }
+    });
+    el.tabSearchYt.addEventListener("click", () => setSearchVideoTab("youtube"));
+    el.tabSearchBili.addEventListener("click", () => setSearchVideoTab("bilibili"));
+    el.modalBiliLoadForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const raw = el.modalBiliInput.value.trim();
+      const parsed = window.LrcStudioSearch?.parseBilibiliInput?.(raw);
+      if (!parsed) {
+        showToast("请粘贴有效的 B站视频链接或 BV号 (如 BV1...)", "error");
+        return;
+      }
+      if (parsed.isShortLink) {
+        showToast("b23.tv 短链无法直接解析，请先打开后复制带 BV 号的链接", "error");
+        return;
+      }
+      el.ytUrlInput.value = `https://www.bilibili.com/video/${parsed.id}${parsed.page > 1 ? `?p=${parsed.page}` : ""}`;
+      loadBilibiliVideo(parsed, { startTime: 0, autoPlay: false, resetOffset: true });
+      if (!state.title.trim() && lastSearchQuery) {
+        setSongTitle(lastSearchQuery);
+      }
+      el.searchPickedYt.textContent = `B站: ✓ ${parsed.id}`;
+      el.searchPickedYt.classList.add("ok");
+    });
+
+    // Listen for optional Bilibili iframe postMessage time updates
+    window.addEventListener("message", (event) => {
+      if (state.videoPlatform !== "bilibili") return;
+      if (event.origin && !event.origin.includes("bilibili.com")) return;
+      try {
+        const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        if (data && data.type === "currentTime" && Number.isFinite(data.time)) {
+          state.biliBaseTime = data.time;
+          if (state.ytPlaying) state.biliStartWall = performance.now();
+        }
+      } catch {
+        // Ignore unrelated postMessages
       }
     });
 

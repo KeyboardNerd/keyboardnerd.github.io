@@ -49,7 +49,7 @@
       </div>
     </header>
 
-    <!-- Dual Search Bar (LRCLIB + YouTube) -->
+    <!-- Dual Search Bar (LRCLIB + YouTube + Bilibili) -->
     <div class="search-strip">
       <form id="global-search-form" class="global-search-form">
         <span class="search-icon" aria-hidden="true">🔍</span>
@@ -57,10 +57,10 @@
           type="text"
           id="global-search-input"
           class="global-search-input"
-          placeholder="Search song title on LRCLIB & YouTube simultaneously... (press / to focus)"
+          placeholder="Search song title on LRCLIB, YouTube & B站... (press / to focus)"
           autocomplete="off"
         >
-        <button type="submit" class="btn btn-primary btn-sm" id="btn-global-search">Search Both</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="btn-global-search">Search</button>
       </form>
     </div>
 
@@ -68,14 +68,14 @@
     <main class="workspace">
       <!-- Left Pane: YouTube Player, Live Time, Offsets & Prompter Preview -->
       <section class="left-pane">
-        <!-- YouTube URL Bar -->
+        <!-- Video URL Bar (YouTube & Bilibili) -->
         <div class="card yt-loader-card">
           <form id="yt-form" class="yt-form">
             <input
               type="text"
               id="yt-url-input"
               class="text-input"
-              placeholder="Paste YouTube URL or video ID (e.g. https://youtu.be/...)"
+              placeholder="Paste YouTube or B站 URL / BV ID (e.g. youtu.be/... or BV1...)"
               autocomplete="off"
               spellcheck="false"
             >
@@ -83,15 +83,21 @@
           </form>
         </div>
 
-        <!-- YouTube Video Container -->
+        <!-- Video Container (YouTube or Bilibili) -->
         <div class="card video-card">
           <div class="video-wrapper">
             <div id="yt-player"></div>
             <div class="video-placeholder" id="video-placeholder">
               <div class="placeholder-icon">▶</div>
-              <p>Paste a YouTube link above to sync your lyrics</p>
+              <p>Paste a YouTube or Bilibili (BV) link above to sync your lyrics</p>
               <span class="muted">Use <kbd>Space</kbd> to play/pause and <kbd>C</kbd> to cut lyrics at the current timestamp</span>
             </div>
+          </div>
+
+          <div class="bili-hint-bar" id="bili-hint-bar" hidden>
+            <span class="bili-badge">B站</span>
+            <span class="bili-hint-text">点视频播放后按 <kbd>Space</kbd> 启动同步计时（点击歌词 ▶ 可跳至对应秒数）</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-bili-jump-now" title="Reload Bilibili player at current sync clock time">同步跳至当前秒</button>
           </div>
 
           <!-- Transport & Live Timestamp HUD -->
@@ -484,13 +490,13 @@
     <div class="modal-dialog search-modal-dialog">
       <div class="modal-header">
         <div class="search-modal-head-left">
-          <h3 id="search-modal-title">Search Song — YouTube &amp; LRCLIB</h3>
+          <h3 id="search-modal-title">Search Song — YouTube / B站 &amp; LRCLIB</h3>
           <form id="modal-search-form" class="modal-search-form">
             <input
               type="text"
               id="modal-search-input"
               class="text-input"
-              placeholder="Song title (e.g. 八月のif, Fire Bird...)"
+              placeholder="Song title (e.g. 証命讃歌, 八月のif...)"
               autocomplete="off"
             >
             <button type="submit" class="btn btn-primary btn-sm">Search</button>
@@ -500,30 +506,58 @@
       </div>
 
       <div class="search-columns">
-        <!-- Left Column: YouTube Results -->
+        <!-- Left Column: Video Source (YouTube | B站 Bilibili) -->
         <div class="search-col">
           <div class="search-col-header">
             <div class="search-col-title">
-              <span class="source-dot yt"></span>
-              <h4>YouTube</h4>
+              <div class="segmented" id="search-video-tabs" role="tablist" aria-label="Video source">
+                <button type="button" class="seg-btn active" id="tab-search-yt" data-video-tab="youtube" aria-selected="true">
+                  <span class="source-dot yt"></span> YouTube
+                </button>
+                <button type="button" class="seg-btn" id="tab-search-bili" data-video-tab="bilibili" aria-selected="false">
+                  <span class="source-dot bili"></span> B站
+                </button>
+              </div>
               <span class="pill" id="search-yt-status">Idle</span>
             </div>
             <div class="search-col-actions">
-              <a id="link-yt-external" class="btn btn-sm btn-ghost" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">Open YT ↗</a>
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-yt-settings-toggle" title="Optional YouTube Data API key or custom Invidious/Piped instance">⚙️</button>
+              <a id="link-yt-external" class="btn btn-sm btn-ghost" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer">Open ↗</a>
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-yt-settings-toggle" title="Optional YouTube API key / custom instance / Bilibili search proxy">⚙️</button>
             </div>
           </div>
 
           <div class="yt-settings-drawer" id="yt-settings-drawer" hidden>
-            <p class="card-desc">Optional: provide a free YouTube Data API v3 key (or custom Invidious/Piped URL) stored only in your browser for instant YouTube search.</p>
+            <p class="card-desc">Optional: stored only in your browser for faster YouTube / Bilibili search.</p>
             <div class="yt-settings-grid">
               <input type="password" id="yt-api-key-input" class="text-input mono" placeholder="YouTube Data API v3 key (optional)" autocomplete="off">
-              <input type="text" id="yt-instance-input" class="text-input mono" placeholder="Or custom Invidious/Piped URL (optional)" autocomplete="off">
+              <input type="text" id="yt-instance-input" class="text-input mono" placeholder="Custom Invidious/Piped URL (optional)" autocomplete="off">
+              <input type="text" id="bili-proxy-input" class="text-input mono" placeholder="Custom Bilibili search proxy URL e.g. https://.../?keyword={q} (optional)" autocomplete="off">
               <button type="button" class="btn btn-sm btn-primary" id="btn-yt-settings-save">Save &amp; Retry</button>
             </div>
           </div>
 
           <div class="search-results-list" id="search-yt-results"></div>
+
+          <div class="search-results-list" id="search-bili-panel" hidden>
+            <div class="bili-search-box">
+              <p class="card-desc">B站官方搜索接口限制浏览器跨域（纯静态页面无法直连），点下方按钮直接打开 B站搜索，复制链接或 BV 号粘贴即可加载：</p>
+              <a id="link-bili-search" class="btn btn-bili" href="https://search.bilibili.com/" target="_blank" rel="noopener noreferrer">
+                在 B站搜索 “<span id="bili-search-query-label"></span>” ↗
+              </a>
+              <form id="modal-bili-load-form" class="modal-bili-load-form">
+                <input
+                  type="text"
+                  id="modal-bili-input"
+                  class="text-input mono"
+                  placeholder="粘贴 B站视频链接或 BV号 (如 BV1...)"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <button type="submit" class="btn btn-primary btn-sm">加载 B站</button>
+              </form>
+            </div>
+            <div id="search-bili-results"></div>
+          </div>
         </div>
 
         <!-- Right Column: LRCLIB Results -->

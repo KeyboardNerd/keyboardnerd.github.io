@@ -7,6 +7,7 @@
 
   const STORAGE_YT_API_KEY = "lrc_studio_yt_api_key";
   const STORAGE_YT_INSTANCE = "lrc_studio_yt_instance";
+  const STORAGE_BILI_PROXY = "lrc_studio_bili_proxy";
 
   // Curated public CORS-friendly Invidious & Piped API endpoints (rotated with live discovery)
   const SEED_INSTANCES = [
@@ -64,20 +65,24 @@
       return {
         apiKey: (localStorage.getItem(STORAGE_YT_API_KEY) || "").trim(),
         customInstance: (localStorage.getItem(STORAGE_YT_INSTANCE) || "").trim().replace(/\/+$/, ""),
+        biliProxy: (localStorage.getItem(STORAGE_BILI_PROXY) || "").trim(),
       };
     } catch {
-      return { apiKey: "", customInstance: "" };
+      return { apiKey: "", customInstance: "", biliProxy: "" };
     }
   }
 
-  function saveYouTubeSettings({ apiKey = "", customInstance = "" }) {
+  function saveYouTubeSettings({ apiKey = "", customInstance = "", biliProxy = "" }) {
     try {
       const k = apiKey.trim();
       const inst = customInstance.trim().replace(/\/+$/, "");
+      const bp = biliProxy.trim();
       if (k) localStorage.setItem(STORAGE_YT_API_KEY, k);
       else localStorage.removeItem(STORAGE_YT_API_KEY);
       if (inst) localStorage.setItem(STORAGE_YT_INSTANCE, inst);
       else localStorage.removeItem(STORAGE_YT_INSTANCE);
+      if (bp) localStorage.setItem(STORAGE_BILI_PROXY, bp);
+      else localStorage.removeItem(STORAGE_BILI_PROXY);
       cachedWinner = null;
     } catch {
       // Ignore storage errors
@@ -320,9 +325,103 @@
     );
   }
 
+  // =========================================================================
+  // 3. Bilibili Helpers & Optional Proxy Search
+  // =========================================================================
+  function parseBilibiliInput(input) {
+    const s = String(input || "").trim();
+    if (!s) return null;
+
+    if (/b23\.tv\//i.test(s)) {
+      return { isShortLink: true };
+    }
+
+    let bvid = null;
+    let aid = null;
+    let page = 1;
+
+    const bvMatch = s.match(/\b(BV[0-9A-Za-z]{10})\b/);
+    if (bvMatch) bvid = bvMatch[1];
+
+    if (!bvid) {
+      const avMatch = s.match(/(?:\/video\/|\b)av(\d+)\b/i);
+      if (avMatch) aid = avMatch[1];
+    }
+
+    if (!bvid && !aid) return null;
+
+    try {
+      const url = new URL(s.startsWith("http") ? s : `https://${s}`);
+      const pParam = Number(url.searchParams.get("p") || url.searchParams.get("page"));
+      if (Number.isFinite(pParam) && pParam >= 1) page = Math.floor(pParam);
+    } catch {
+      const pMatch = s.match(/[?&](?:p|page)=(\d+)/i);
+      if (pMatch) page = Math.max(1, parseInt(pMatch[1], 10));
+    }
+
+    return {
+      bvid,
+      aid,
+      id: bvid || `av${aid}`,
+      page,
+    };
+  }
+
+  function stripHtmlTags(str) {
+    return decodeHtmlEntities(String(str || "").replace(/<[^>]+>/g, ""));
+  }
+
+  function parseBiliDuration(dur) {
+    if (Number.isFinite(dur)) return dur;
+    const parts = String(dur || "").split(":").map(Number);
+    if (parts.some((n) => !Number.isFinite(n))) return null;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return null;
+  }
+
+  async function searchBilibili(query, signal) {
+    const q = String(query || "").trim();
+    if (!q) return { items: [], needsProxy: false };
+
+    const { biliProxy } = getSavedYouTubeSettings();
+    if (!biliProxy) {
+      return { items: [], needsProxy: true };
+    }
+
+    const endpoint = biliProxy.includes("{q}")
+      ? biliProxy.replace(/\{q\}/g, encodeURIComponent(q))
+      : `${biliProxy}${biliProxy.includes("?") ? "&" : "?"}keyword=${encodeURIComponent(q)}`;
+
+    const res = await fetchWithTimeout(endpoint, 8000, signal);
+    if (!res.ok) throw new Error(`Bilibili proxy returned HTTP ${res.status}`);
+    const data = await res.json();
+    const rawList = data?.data?.result || data?.result || data?.items || (Array.isArray(data) ? data : []);
+
+    const items = [];
+    for (const it of rawList) {
+      const bvid = it?.bvid && /^BV[0-9A-Za-z]{10}$/.test(it.bvid) ? it.bvid : null;
+      if (!bvid) continue;
+      let pic = it.pic || it.thumbnail || "";
+      if (pic.startsWith("//")) pic = `https:${pic}`;
+      items.push({
+        bvid,
+        title: stripHtmlTags(it.title || ""),
+        author: it.author || it.channel || "",
+        durationSec: parseBiliDuration(it.duration),
+        thumbnail: pic,
+      });
+      if (items.length >= 12) break;
+    }
+
+    return { items, needsProxy: false };
+  }
+
   global.LrcStudioSearch = {
     searchLrclib,
     searchYouTube,
+    searchBilibili,
+    parseBilibiliInput,
     getSavedYouTubeSettings,
     saveYouTubeSettings,
   };
