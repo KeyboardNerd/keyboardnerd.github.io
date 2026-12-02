@@ -698,7 +698,11 @@ kbd {
   gap: 12px;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
+}
+
+.left-pane > .card {
+  flex-shrink: 0;
 }
 
 .right-pane {
