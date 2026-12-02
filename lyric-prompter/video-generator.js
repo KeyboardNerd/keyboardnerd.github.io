@@ -1,20 +1,35 @@
 /**
- * Client-side Lyric Prompter Video Generator (WebCodecs + Mp4VideoMuxer).
- * Faithfully mirrors lyric_prompter.py (1290x2796, 1-frame title screen,
- * 4 stacked lines truncated to 6 chars, white dividers, per-line & live timestamps),
- * using Variable Frame Rate (VFR) so only real visual changes are encoded.
+ * Client-side Lyric Prompter Video Generator & Proportional Preview Renderer.
+ * Supports iPhone (9:19.5), iPad Portrait (3:4), and iPad Landscape (4:3)
+ * plus configurable characters-per-line (width-based fitting for CJK & English).
  */
 (function (global) {
   "use strict";
 
-  const BASE_WIDTH = 1290;
-  const BASE_HEIGHT = 2796;
-  const MAX_CHARS = 6;
-  const FONT_SIZE = Math.floor(BASE_WIDTH / MAX_CHARS); // 215
-  const TOP_SAFE_MARGIN = 200 + FONT_SIZE;             // 415
-  const LINE_GAP = 80;
-  const TIMESTAMP_FONT_SIZE = 60;
-  const CURRENT_TS_FONT_SIZE = 80;
+  const DEVICE_PRESETS = {
+    iphone: {
+      id: "iphone",
+      label: "iPhone",
+      ratioLabel: "9:19.5",
+      width: 1290,
+      height: 2796,
+    },
+    "ipad-portrait": {
+      id: "ipad-portrait",
+      label: "iPad Portrait",
+      ratioLabel: "3:4",
+      width: 1536,
+      height: 2048,
+    },
+    "ipad-landscape": {
+      id: "ipad-landscape",
+      label: "iPad Landscape",
+      ratioLabel: "4:3",
+      width: 2048,
+      height: 1536,
+    },
+  };
+
   const DEFAULT_TRAILING_DURATION = 4.0;
   const TITLE_DURATION = 1 / 30;
   const GREY_COLOR = "rgb(50, 50, 50)";
@@ -44,6 +59,73 @@
       nominalFps: 30,
     },
   };
+
+  function getDevicePreset(deviceId) {
+    return DEVICE_PRESETS[deviceId] || DEVICE_PRESETS.iphone;
+  }
+
+  function computeLayout(deviceId = "iphone", charsPerLine = 6) {
+    const preset = getDevicePreset(deviceId);
+    const width = preset.width;
+    const height = preset.height;
+    const chars = Math.max(3, Math.min(20, Number(charsPerLine) || 6));
+
+    // Exact pixel-identical match to lyric_prompter.py for iPhone + 6 chars
+    if (preset.id === "iphone" && chars === 6) {
+      return {
+        preset,
+        width,
+        height,
+        chars,
+        fontSize: 215,
+        topSafeMargin: 415,
+        tsFontSize: 60,
+        lineGap: 80,
+        currentTsFontSize: 80,
+        dividerWidth: 3,
+      };
+    }
+
+    let fontSize = Math.floor(width / chars);
+    let tsFontSize = Math.max(24, Math.min(64, Math.round(fontSize * 0.28)));
+    let lineGap = Math.max(22, Math.min(80, Math.round(fontSize * 0.37)));
+    let currentTsFontSize = Math.max(30, Math.min(82, Math.round(fontSize * 0.38)));
+    let topSafeMargin =
+      preset.id === "iphone"
+        ? Math.round(height * 0.072) + fontSize
+        : Math.round(height * 0.06);
+
+    const bottomMargin = Math.round(height * 0.045);
+    const needed =
+      topSafeMargin +
+      4 * (fontSize + tsFontSize + lineGap) +
+      lineGap +
+      currentTsFontSize +
+      bottomMargin;
+
+    if (needed > height) {
+      const avail = height - bottomMargin;
+      const ratio = avail / (needed - bottomMargin);
+      fontSize = Math.max(24, Math.floor(fontSize * ratio));
+      tsFontSize = Math.max(18, Math.floor(tsFontSize * ratio));
+      lineGap = Math.max(16, Math.floor(lineGap * ratio));
+      currentTsFontSize = Math.max(22, Math.floor(currentTsFontSize * ratio));
+      topSafeMargin = Math.max(Math.round(height * 0.04), Math.floor(topSafeMargin * ratio));
+    }
+
+    return {
+      preset,
+      width,
+      height,
+      chars,
+      fontSize,
+      topSafeMargin,
+      tsFontSize,
+      lineGap,
+      currentTsFontSize,
+      dividerWidth: 3,
+    };
+  }
 
   function formatTs(seconds) {
     const abs = Math.max(0, seconds);
@@ -96,27 +178,33 @@
   }
 
   /**
-   * Returns how many leading Unicode characters fit within BASE_WIDTH (1290px)
-   * at the prompter's bold lyric font size (215px). Fits ~6 CJK or ~12+ English chars.
+   * Returns how many leading Unicode characters fit within the active layout width
+   * at the prompter's bold lyric font size.
    */
-  function measureFitCount(text) {
+  function measureFitCount(text, deviceId = "iphone", charsPerLine = 6) {
     if (!text) return 0;
+    const layout = computeLayout(deviceId, charsPerLine);
     const ctx = getMeasureCtx();
-    ctx.font = `700 ${FONT_SIZE}px ${FONT_STACK}`;
-    const fitted = truncateToWidth(ctx, text, BASE_WIDTH);
+    ctx.font = `700 ${layout.fontSize}px ${FONT_STACK}`;
+    const fitted = truncateToWidth(ctx, text, layout.width);
     return Array.from(fitted).length;
   }
 
-  async function selectEncoderConfig(nominalFps) {
+  function evenDim(n) {
+    return Math.max(2, Math.round(n / 2) * 2);
+  }
+
+  async function selectEncoderConfig(nominalFps, targetWidth, targetHeight) {
     if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") {
       throw new Error("WebCodecs VideoEncoder is not supported in this browser. Please use Chrome, Edge, or Safari 16.4+.");
     }
 
     const resolutions = [
-      { width: BASE_WIDTH, height: BASE_HEIGHT },
-      { width: 968, height: 2096 },
-      { width: 720, height: 1560 },
+      { width: evenDim(targetWidth), height: evenDim(targetHeight) },
+      { width: evenDim(targetWidth * 0.75), height: evenDim(targetHeight * 0.75) },
+      { width: evenDim(targetWidth * 0.55), height: evenDim(targetHeight * 0.55) },
     ];
+
     // Prefer Baseline profile + latencyMode:"quality" so the encoder NEVER drops
     // VFR clock-tick frames and NEVER introduces B-frame reordering.
     const codecCandidates = [
@@ -130,9 +218,9 @@
     ];
     const accels = ["prefer-hardware", "no-preference"];
 
+    const basePixels = 1290 * 2796;
     for (const res of resolutions) {
-      // Crisp B&W text compresses extremely well; 1.2 Mbps VBR keeps quality sharp & files tiny
-      const bitrate = Math.round(1_200_000 * ((res.width * res.height) / (BASE_WIDTH * BASE_HEIGHT)));
+      const bitrate = Math.round(1_200_000 * ((res.width * res.height) / basePixels));
       for (const hardwareAcceleration of accels) {
         for (const { codec, latencyMode } of codecCandidates) {
           const config = {
@@ -162,7 +250,6 @@
   }
 
   function buildFramePlan(segments, totalDuration, modeConfig) {
-    // Classic 30 FPS constant frame rate
     if (modeConfig.clockFormat === "centis") {
       const fps = 30;
       const totalFrames = Math.max(2, Math.ceil(totalDuration * fps));
@@ -173,17 +260,14 @@
       return times;
     }
 
-    // Event-driven VFR: emit frames only when the title, lyric line, or live clock changes
     const events = [0.0, TITLE_DURATION];
 
-    // Exact lyric transition timestamps (0.01s accuracy)
     for (const seg of segments) {
       if (seg.start > TITLE_DURATION + 0.005 && seg.start < totalDuration - 0.005) {
         events.push(seg.start);
       }
     }
 
-    // Live clock ticks every `step` seconds (guaranteed on every whole second in 1s mode)
     const step = modeConfig.clockStep || 1.0;
     const totalSteps = Math.floor(totalDuration / step);
     for (let k = 1; k <= totalSteps; k++) {
@@ -195,7 +279,6 @@
 
     events.sort((a, b) => a - b);
 
-    // Deduplicate events closer than 2ms so 0.01s lyric switches never swallow a 1s clock tick
     const times = [0.0];
     for (let i = 1; i < events.length; i++) {
       const t = events[i];
@@ -207,26 +290,27 @@
     return times;
   }
 
-  function drawTitleFrame(ctx, title) {
+  function drawTitleFrame(ctx, title, layout) {
     ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, BASE_WIDTH, BASE_HEIGHT);
+    ctx.fillRect(0, 0, layout.width, layout.height);
 
-    let size = FONT_SIZE;
-    while (size > 12) {
+    let size = Math.min(layout.fontSize, Math.floor(layout.width / 6));
+    const maxW = layout.width - Math.round(layout.width * 0.1);
+    while (size > 14) {
       ctx.font = `700 ${size}px ${FONT_STACK}`;
-      if (ctx.measureText(title).width <= BASE_WIDTH - 120) break;
+      if (ctx.measureText(title).width <= maxW) break;
       size -= 2;
     }
 
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(title, BASE_WIDTH / 2, BASE_HEIGHT / 2);
+    ctx.fillText(title, layout.width / 2, layout.height / 2);
   }
 
-  function drawLyricsBase(ctx, lines, lineIdx) {
+  function drawLyricsBase(ctx, lines, lineIdx, layout) {
     ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, BASE_WIDTH, BASE_HEIGHT);
+    ctx.fillRect(0, 0, layout.width, layout.height);
 
     const getLine = (idx) => (idx >= 0 && idx < lines.length ? lines[idx] : null);
     const slots = [
@@ -239,52 +323,87 @@
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
 
-    let y = TOP_SAFE_MARGIN;
+    let y = layout.topSafeMargin;
     const dividers = [];
 
     for (let i = 0; i < slots.length; i++) {
       const { entry, weight, color } = slots[i];
       if (entry) {
         if (entry.text) {
-          ctx.font = `${weight} ${FONT_SIZE}px ${FONT_STACK}`;
-          const truncated = truncateToWidth(ctx, entry.text, BASE_WIDTH);
+          ctx.font = `${weight} ${layout.fontSize}px ${FONT_STACK}`;
+          const truncated = truncateToWidth(ctx, entry.text, layout.width);
           ctx.fillStyle = color;
-          ctx.fillText(truncated, BASE_WIDTH / 2, y);
+          ctx.fillText(truncated, layout.width / 2, y);
         }
 
         const tsStr = formatTs(entry.time);
-        ctx.font = `300 ${TIMESTAMP_FONT_SIZE}px ${FONT_STACK}`;
+        ctx.font = `300 ${layout.tsFontSize}px ${FONT_STACK}`;
         ctx.fillStyle = TS_GRAY;
-        ctx.fillText(tsStr, BASE_WIDTH / 2, y + FONT_SIZE + 10);
+        ctx.fillText(tsStr, layout.width / 2, y + layout.fontSize + 10);
       }
 
-      y += FONT_SIZE + TIMESTAMP_FONT_SIZE + LINE_GAP;
+      y += layout.fontSize + layout.tsFontSize + layout.lineGap;
       if (i < 3) {
-        dividers.push(y - LINE_GAP / 2);
+        dividers.push(y - layout.lineGap / 2);
       }
     }
 
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = layout.dividerWidth;
     for (const dy of dividers) {
       ctx.beginPath();
       ctx.moveTo(0, dy);
-      ctx.lineTo(BASE_WIDTH, dy);
+      ctx.lineTo(layout.width, dy);
       ctx.stroke();
     }
 
-    return y + LINE_GAP; // currentTsY
+    return y + layout.lineGap; // currentTsY
   }
 
-  function drawLiveTimestamp(ctx, currentTsY, seconds, clockFormat) {
+  function drawLiveTimestamp(ctx, currentTsY, seconds, clockFormat, layout) {
     ctx.fillStyle = "#000000";
-    ctx.fillRect(0, currentTsY - 16, BASE_WIDTH, CURRENT_TS_FONT_SIZE + 44);
+    ctx.fillRect(0, currentTsY - 16, layout.width, layout.currentTsFontSize + 44);
 
-    ctx.font = `300 ${CURRENT_TS_FONT_SIZE}px ${FONT_STACK}`;
+    ctx.font = `300 ${layout.currentTsFontSize}px ${FONT_STACK}`;
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    ctx.fillText(formatLiveClock(seconds, clockFormat), BASE_WIDTH / 2, currentTsY);
+    ctx.fillText(formatLiveClock(seconds, clockFormat), layout.width / 2, currentTsY);
+  }
+
+  /**
+   * Render a scaled proportional live preview directly onto a UI <canvas>.
+   */
+  function renderPreview(canvas, { lines, activeIdx, currentTime = 0, device = "iphone", charsPerLine = 6 }) {
+    if (!canvas) return null;
+    const layout = computeLayout(device, charsPerLine);
+
+    // Choose crisp retina canvas backing dimensions preserving exact device aspect ratio
+    const maxW = 640;
+    const maxH = 600;
+    const fitScale = Math.min(maxW / layout.width, maxH / layout.height);
+    const targetW = Math.round(layout.width * fitScale);
+    const targetH = Math.round(layout.height * fitScale);
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.save();
+    ctx.setTransform(fitScale, 0, 0, fitScale, 0, 0);
+
+    if (!lines || lines.length === 0) {
+      drawTitleFrame(ctx, "Upload .lrc or Search", layout);
+    } else {
+      const idx = Math.max(0, Math.min(lines.length - 1, activeIdx));
+      const currentTsY = drawLyricsBase(ctx, lines, idx, layout);
+      drawLiveTimestamp(ctx, currentTsY, Math.max(0, currentTime), "sec", layout);
+    }
+
+    ctx.restore();
+    return layout;
   }
 
   /**
@@ -294,6 +413,8 @@
     lines,
     title,
     mode = "vfr-1s",
+    device = "iphone",
+    charsPerLine = 6,
     trailingDuration = DEFAULT_TRAILING_DURATION,
     previewCanvas = null,
     signal = null,
@@ -304,8 +425,8 @@
     }
 
     const modeConfig = SPEED_MODES[mode] || SPEED_MODES["vfr-1s"];
+    const layout = computeLayout(device, charsPerLine);
 
-    // Build segments identically to lyric_prompter.py
     const sorted = [...lines].sort((a, b) => a.time - b.time);
     const segments = [];
     for (let i = 0; i < sorted.length; i++) {
@@ -320,14 +441,19 @@
     const frameTimes = buildFramePlan(segments, totalDuration, modeConfig);
     const totalFrames = frameTimes.length;
 
-    const { config, width, height } = await selectEncoderConfig(modeConfig.nominalFps);
-    const scale = width / BASE_WIDTH;
+    const { config, width, height } = await selectEncoderConfig(
+      modeConfig.nominalFps,
+      layout.width,
+      layout.height
+    );
+    const scaleX = width / layout.width;
+    const scaleY = height / layout.height;
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: false });
-    ctx.scale(scale, scale);
+    ctx.scale(scaleX, scaleY);
 
     const previewCtx = previewCanvas ? previewCanvas.getContext("2d") : null;
     const muxer = new global.Mp4VideoMuxer({
@@ -370,7 +496,10 @@
     let drawnLineIdx = -2;
     let lastClockText = "";
     let lastKeyTime = -999;
-    let currentTsY = TOP_SAFE_MARGIN + 4 * (FONT_SIZE + TIMESTAMP_FONT_SIZE + LINE_GAP) + LINE_GAP;
+    let currentTsY =
+      layout.topSafeMargin +
+      4 * (layout.fontSize + layout.tsFontSize + layout.lineGap) +
+      layout.lineGap;
 
     try {
       for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
@@ -379,7 +508,6 @@
         }
         if (encoderError) throw encoderError;
 
-        // Backpressure to keep GPU pipeline saturated without exhausting memory
         while (encoder.encodeQueueSize > 16 && !encoderError) {
           await new Promise((resolve) => {
             dequeueResolver = resolve;
@@ -393,7 +521,7 @@
         const durationSec = Math.max(0.001, nextT - t);
 
         if (frameIdx === 0) {
-          drawTitleFrame(ctx, title || "Lyric Prompter");
+          drawTitleFrame(ctx, title || "Lyric Prompter", layout);
           drawnLineIdx = -2;
           lastClockText = "";
         } else {
@@ -402,14 +530,14 @@
           }
           const lineIdx = segments[segCursor].idx;
           if (lineIdx !== drawnLineIdx) {
-            currentTsY = drawLyricsBase(ctx, sorted, lineIdx);
+            currentTsY = drawLyricsBase(ctx, sorted, lineIdx, layout);
             drawnLineIdx = lineIdx;
             lastClockText = "";
           }
           if (modeConfig.showLiveClock) {
             const clockText = formatLiveClock(t, modeConfig.clockFormat);
             if (clockText !== lastClockText) {
-              drawLiveTimestamp(ctx, currentTsY, t, modeConfig.clockFormat);
+              drawLiveTimestamp(ctx, currentTsY, t, modeConfig.clockFormat, layout);
               lastClockText = clockText;
             }
           }
@@ -425,7 +553,6 @@
         encoder.encode(videoFrame, { keyFrame });
         videoFrame.close();
 
-        // Throttle UI updates & yields to ~10Hz wall-clock instead of sleeping every few frames
         const nowWall = performance.now();
         if (frameIdx === 0 || frameIdx === totalFrames - 1 || nowWall - lastUiWall >= 100) {
           lastUiWall = nowWall;
@@ -444,7 +571,7 @@
               etaSec: remaining,
               width,
               height,
-              modeLabel: modeConfig.label,
+              modeLabel: `${layout.preset.label} · ${modeConfig.label}`,
             });
           }
           await new Promise((r) => setTimeout(r, 0));
@@ -465,7 +592,7 @@
         totalFrames,
         duration: totalDuration,
         elapsedSec,
-        modeLabel: modeConfig.label,
+        modeLabel: `${layout.preset.label} · ${modeConfig.label}`,
       };
     } catch (err) {
       try {
@@ -479,9 +606,10 @@
 
   global.PrompterVideoGenerator = {
     generatePrompterVideo,
+    renderPreview,
     measureFitCount,
+    computeLayout,
+    DEVICE_PRESETS,
     SPEED_MODES,
-    BASE_WIDTH,
-    BASE_HEIGHT,
   };
 })(window);

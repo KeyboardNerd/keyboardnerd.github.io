@@ -23,6 +23,8 @@
     lastFocusedRowId: null,
     lastCaretPos: null,
     splitModal: null, // { lineId, chars, splitIndex, splitTime }
+    prompterDevice: "iphone", // "iphone" | "ipad-portrait" | "ipad-landscape"
+    charsPerLine: 6,
   };
 
   let ytPlayer = null;
@@ -30,6 +32,7 @@
   let pendingVideoId = null;
   let rafId = null;
   let lastRenderedActiveIdx = -999;
+  let lastPreviewClockSec = -1;
 
   // =========================================================================
   // DOM References
@@ -66,10 +69,11 @@
     btnSetYtZero: document.getElementById("btn-set-yt-zero"),
     btnResetYtOffset: document.getElementById("btn-reset-yt-offset"),
 
-    previewPrev: document.getElementById("preview-prev"),
-    previewCurr: document.getElementById("preview-curr"),
-    previewNext1: document.getElementById("preview-next1"),
-    previewNext2: document.getElementById("preview-next2"),
+    prompterSpecPill: document.getElementById("prompter-spec-pill"),
+    prompterDeviceBezel: document.getElementById("prompter-device-bezel"),
+    prompterPreviewCanvas: document.getElementById("prompter-preview-canvas"),
+    deviceToggle: document.getElementById("device-toggle"),
+    charsToggle: document.getElementById("chars-toggle"),
 
     lineCountBadge: document.getElementById("line-count-badge"),
     globalShiftForm: document.getElementById("global-shift-form"),
@@ -727,62 +731,88 @@
   function getFitCharCount(text) {
     if (!text) return 0;
     if (window.PrompterVideoGenerator && typeof window.PrompterVideoGenerator.measureFitCount === "function") {
-      return window.PrompterVideoGenerator.measureFitCount(text);
+      return window.PrompterVideoGenerator.measureFitCount(text, state.prompterDevice, state.charsPerLine);
     }
-    return 6;
+    return state.charsPerLine;
   }
 
-  function renderSixCharSpan(container, text, highlightFit) {
-    container.innerHTML = "";
-    if (!text) {
-      container.textContent = "—";
-      return;
+  function updatePrompterToggleUi() {
+    el.prompterDeviceBezel.setAttribute("data-device", state.prompterDevice);
+
+    el.deviceToggle.querySelectorAll("[data-device]").forEach((btn) => {
+      const active = btn.getAttribute("data-device") === state.prompterDevice;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+
+    el.charsToggle.querySelectorAll("[data-chars]").forEach((btn) => {
+      const active = Number(btn.getAttribute("data-chars")) === state.charsPerLine;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+
+    const preset = window.PrompterVideoGenerator?.DEVICE_PRESETS?.[state.prompterDevice];
+    const devLabel = preset ? `${preset.label} · ${preset.ratioLabel}` : state.prompterDevice;
+    el.prompterSpecPill.textContent = `${devLabel} · ~${state.charsPerLine} CJK / ~${state.charsPerLine * 2} EN`;
+  }
+
+  function refreshTimelineCharBadges() {
+    const rows = el.lyricsList.querySelectorAll(".lyric-row");
+    rows.forEach((row, idx) => {
+      const line = state.lines[idx];
+      const badge = row.querySelector(".char-count");
+      if (!line || !badge) return;
+      const len = Array.from(line.text).length;
+      const fit = getFitCharCount(line.text);
+      const overflows = len > fit;
+      badge.className = `char-count${overflows ? " over" : ""}`;
+      badge.textContent = overflows ? `${fit}/${len}` : String(len);
+      badge.title = overflows
+        ? `${fit} of ${len} chars fit on screen width`
+        : `All ${len} chars fit on screen width`;
+    });
+  }
+
+  function setPrompterDevice(deviceId) {
+    if (!window.PrompterVideoGenerator?.DEVICE_PRESETS?.[deviceId]) return;
+    state.prompterDevice = deviceId;
+    try {
+      localStorage.setItem("lrc_studio_prompter_device", deviceId);
+    } catch {
+      // Ignore storage errors
     }
-    if (!highlightFit) {
-      container.textContent = text;
-      return;
+    updatePrompterToggleUi();
+    updatePrompterPreview(state.activeIdx);
+    refreshTimelineCharBadges();
+  }
+
+  function setCharsPerLine(chars) {
+    const n = Number(chars);
+    if (!Number.isFinite(n) || n < 3 || n > 20) return;
+    state.charsPerLine = n;
+    try {
+      localStorage.setItem("lrc_studio_chars_per_line", String(n));
+    } catch {
+      // Ignore storage errors
     }
-    const chars = Array.from(text);
-    const fitCount = getFitCharCount(text);
-    const head = chars.slice(0, fitCount).join("");
-    const tail = chars.slice(fitCount).join("");
-    const headSpan = document.createElement("span");
-    headSpan.className = "six-char-head";
-    headSpan.textContent = head;
-    container.appendChild(headSpan);
-    if (tail) {
-      const tailSpan = document.createElement("span");
-      tailSpan.className = "six-char-tail";
-      tailSpan.textContent = tail;
-      container.appendChild(tailSpan);
-    }
+    updatePrompterToggleUi();
+    updatePrompterPreview(state.activeIdx);
+    refreshTimelineCharBadges();
   }
 
   function updatePrompterPreview(activeIdx) {
-    const idx = state.lines.length === 0 ? -1 : Math.max(0, activeIdx);
-    const prev = idx > 0 ? state.lines[idx - 1] : null;
-    const curr = idx >= 0 ? state.lines[idx] : null;
-    const next1 = idx >= 0 && idx + 1 < state.lines.length ? state.lines[idx + 1] : null;
-    const next2 = idx >= 0 && idx + 2 < state.lines.length ? state.lines[idx + 2] : null;
-
-    const slots = [
-      [el.previewPrev, prev, false],
-      [el.previewCurr, curr, true],
-      [el.previewNext1, next1, false],
-      [el.previewNext2, next2, false],
-    ];
-
-    for (const [node, entry, highlight] of slots) {
-      const textEl = node.querySelector(".prompter-text");
-      const tsEl = node.querySelector(".prompter-ts");
-      if (entry) {
-        renderSixCharSpan(textEl, entry.text || "(blank)", highlight);
-        tsEl.textContent = formatTimestamp(entry.time);
-      } else {
-        textEl.textContent = state.lines.length === 0 && highlight ? "Upload an .lrc file to begin" : "";
-        tsEl.textContent = "";
-      }
+    if (!window.PrompterVideoGenerator || typeof window.PrompterVideoGenerator.renderPreview !== "function") {
+      return;
     }
+    const currentTime = Math.max(0, getCurrentLrcTime());
+    lastPreviewClockSec = Math.floor(currentTime);
+    window.PrompterVideoGenerator.renderPreview(el.prompterPreviewCanvas, {
+      lines: state.lines,
+      activeIdx,
+      currentTime,
+      device: state.prompterDevice,
+      charsPerLine: state.charsPerLine,
+    });
   }
 
   function updateActiveRowHighlight(activeIdx) {
@@ -825,6 +855,12 @@
     const activeIdx = findActiveLineIndex(lrcTime);
     state.activeIdx = activeIdx;
     updateActiveRowHighlight(activeIdx);
+
+    // Keep the live clock inside the proportional device preview ticking each second
+    const secNow = Math.floor(Math.max(0, lrcTime));
+    if (secNow !== lastPreviewClockSec && state.lines.length > 0) {
+      updatePrompterPreview(activeIdx);
+    }
   }
 
   function startTimeLoop() {
@@ -1344,8 +1380,13 @@
     lastVideoBlob = null;
     lastVideoFilename = `${title}.mp4`;
 
+    const layout = window.PrompterVideoGenerator.computeLayout(state.prompterDevice, state.charsPerLine);
+    const prevScale = Math.min(160 / layout.width, 242 / layout.height);
+    el.videoGenPreview.width = Math.max(60, Math.round(layout.width * prevScale * 2));
+    el.videoGenPreview.height = Math.max(60, Math.round(layout.height * prevScale * 2));
+
     el.videoModalTitle.textContent = "Generating Prompter Video";
-    el.videoModalSubtitle.textContent = "Rendering 1290×2796 H.264 (.mp4) locally in your browser...";
+    el.videoModalSubtitle.textContent = `Rendering ${layout.preset.label} (${layout.width}×${layout.height}, ~${state.charsPerLine} CJK chars/line)...`;
     el.videoProgressFill.style.width = "0%";
     el.videoProgressFill.classList.remove("done");
     el.videoStats.textContent = "Initializing H.264 hardware encoder...";
@@ -1362,6 +1403,8 @@
         lines: state.lines,
         title,
         mode,
+        device: state.prompterDevice,
+        charsPerLine: state.charsPerLine,
         previewCanvas: el.videoGenPreview,
         signal: videoAbortController.signal,
         onProgress: ({ frame, totalFrames, percent, fpsRate, etaSec, width, height, modeLabel }) => {
@@ -2433,6 +2476,18 @@
       }
     });
 
+    // Prompter Preview Device & Chars/Line toggles
+    el.deviceToggle.querySelectorAll("[data-device]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setPrompterDevice(btn.getAttribute("data-device"));
+      });
+    });
+    el.charsToggle.querySelectorAll("[data-chars]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setCharsPerLine(Number(btn.getAttribute("data-chars")));
+      });
+    });
+
     // Global keyboard shortcuts
     window.addEventListener("keydown", handleGlobalKeydown);
 
@@ -2459,9 +2514,18 @@
     if (savedMode && el.videoSpeedSelect.querySelector(`option[value="${savedMode}"]`)) {
       el.videoSpeedSelect.value = savedMode;
     }
+    const savedDevice = localStorage.getItem("lrc_studio_prompter_device");
+    if (savedDevice && window.PrompterVideoGenerator?.DEVICE_PRESETS?.[savedDevice]) {
+      state.prompterDevice = savedDevice;
+    }
+    const savedChars = Number(localStorage.getItem("lrc_studio_chars_per_line"));
+    if (Number.isFinite(savedChars) && savedChars >= 3 && savedChars <= 20) {
+      state.charsPerLine = savedChars;
+    }
   } catch {
     // Ignore storage errors
   }
+  updatePrompterToggleUi();
   bindEvents();
   if (!restoreSession()) {
     updateYtOffsetUi();

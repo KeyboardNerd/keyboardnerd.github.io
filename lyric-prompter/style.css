@@ -909,65 +909,72 @@ kbd {
   flex-shrink: 0;
 }
 
-.prompter-screen {
-  background: #000;
-  border: 1px solid #232836;
-  border-radius: 8px;
-  padding: 10px 14px;
+.prompter-toggles {
   display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.prompter-line {
-  display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 2px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
-  min-height: 36px;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
-.prompter-line:last-child {
-  border-bottom: none;
+.toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.prompter-line .prompter-text {
-  font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.toggle-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
   white-space: nowrap;
 }
 
-.prompter-line.prev .prompter-text {
-  color: #525866;
+.device-stage {
+  background: radial-gradient(circle at center, #141926 0%, #090b10 100%);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 270px;
 }
 
-.prompter-line.curr .prompter-text {
-  color: #fff;
-  font-size: 18px;
-  font-weight: 700;
+.device-bezel {
+  background: #000;
+  border: 2px solid #3a4661;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  transition: width 0.18s ease, height 0.18s ease, border-radius 0.18s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.prompter-line.next .prompter-text {
-  color: #c7d0e0;
+.device-bezel[data-device="iphone"] {
+  width: 132px;
+  height: 286px;
+  border-radius: 20px;
 }
 
-.prompter-ts {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: #7c8599;
-  flex-shrink: 0;
+.device-bezel[data-device="ipad-portrait"] {
+  width: 210px;
+  height: 280px;
+  border-radius: 14px;
 }
 
-.six-char-head {
-  border-bottom: 2px solid var(--cyan);
-  padding-bottom: 1px;
+.device-bezel[data-device="ipad-landscape"] {
+  width: 320px;
+  height: 240px;
+  border-radius: 14px;
 }
 
-.six-char-tail {
-  opacity: 0.65;
+#prompter-preview-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 /* Global Shift Card */
@@ -1026,8 +1033,10 @@ kbd {
 
 #video-gen-preview {
   display: block;
-  width: 112px;
-  height: 242px;
+  max-width: 160px;
+  max-height: 242px;
+  width: auto;
+  height: auto;
   border-radius: 6px;
   background: #000;
 }
