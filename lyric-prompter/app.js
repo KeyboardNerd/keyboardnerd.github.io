@@ -25,6 +25,7 @@
     splitModal: null, // { lineId, chars, splitIndex, splitTime }
     prompterDevice: "iphone", // "iphone" | "ipad-portrait" | "ipad-landscape"
     charsPerLine: 6,
+    linesCount: 4,
   };
 
   let ytPlayer = null;
@@ -74,6 +75,7 @@
     prompterPreviewCanvas: document.getElementById("prompter-preview-canvas"),
     deviceToggle: document.getElementById("device-toggle"),
     charsToggle: document.getElementById("chars-toggle"),
+    linesToggle: document.getElementById("lines-toggle"),
 
     lineCountBadge: document.getElementById("line-count-badge"),
     globalShiftForm: document.getElementById("global-shift-form"),
@@ -731,7 +733,12 @@
   function getFitCharCount(text) {
     if (!text) return 0;
     if (window.PrompterVideoGenerator && typeof window.PrompterVideoGenerator.measureFitCount === "function") {
-      return window.PrompterVideoGenerator.measureFitCount(text, state.prompterDevice, state.charsPerLine);
+      return window.PrompterVideoGenerator.measureFitCount(
+        text,
+        state.prompterDevice,
+        state.charsPerLine,
+        state.linesCount
+      );
     }
     return state.charsPerLine;
   }
@@ -751,9 +758,15 @@
       btn.setAttribute("aria-pressed", String(active));
     });
 
+    el.linesToggle.querySelectorAll("[data-lines]").forEach((btn) => {
+      const active = Number(btn.getAttribute("data-lines")) === state.linesCount;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+
     const preset = window.PrompterVideoGenerator?.DEVICE_PRESETS?.[state.prompterDevice];
     const devLabel = preset ? `${preset.label} · ${preset.ratioLabel}` : state.prompterDevice;
-    el.prompterSpecPill.textContent = `${devLabel} · ~${state.charsPerLine} CJK / ~${state.charsPerLine * 2} EN`;
+    el.prompterSpecPill.textContent = `${devLabel} · ${state.linesCount}L · ~${state.charsPerLine} CJK`;
   }
 
   function refreshTimelineCharBadges() {
@@ -800,6 +813,20 @@
     refreshTimelineCharBadges();
   }
 
+  function setLinesCount(count) {
+    const n = Math.round(Number(count));
+    if (!Number.isFinite(n) || n < 2 || n > 12) return;
+    state.linesCount = n;
+    try {
+      localStorage.setItem("lrc_studio_lines_count", String(n));
+    } catch {
+      // Ignore storage errors
+    }
+    updatePrompterToggleUi();
+    updatePrompterPreview(state.activeIdx);
+    refreshTimelineCharBadges();
+  }
+
   function updatePrompterPreview(activeIdx) {
     if (!window.PrompterVideoGenerator || typeof window.PrompterVideoGenerator.renderPreview !== "function") {
       return;
@@ -812,6 +839,7 @@
       currentTime,
       device: state.prompterDevice,
       charsPerLine: state.charsPerLine,
+      linesCount: state.linesCount,
     });
   }
 
@@ -1380,13 +1408,17 @@
     lastVideoBlob = null;
     lastVideoFilename = `${title}.mp4`;
 
-    const layout = window.PrompterVideoGenerator.computeLayout(state.prompterDevice, state.charsPerLine);
+    const layout = window.PrompterVideoGenerator.computeLayout(
+      state.prompterDevice,
+      state.charsPerLine,
+      state.linesCount
+    );
     const prevScale = Math.min(160 / layout.width, 242 / layout.height);
     el.videoGenPreview.width = Math.max(60, Math.round(layout.width * prevScale * 2));
     el.videoGenPreview.height = Math.max(60, Math.round(layout.height * prevScale * 2));
 
     el.videoModalTitle.textContent = "Generating Prompter Video";
-    el.videoModalSubtitle.textContent = `Rendering ${layout.preset.label} (${layout.width}×${layout.height}, ~${state.charsPerLine} CJK chars/line)...`;
+    el.videoModalSubtitle.textContent = `Rendering ${layout.preset.label} (${layout.width}×${layout.height}, ${state.linesCount} lines, ~${state.charsPerLine} CJK)...`;
     el.videoProgressFill.style.width = "0%";
     el.videoProgressFill.classList.remove("done");
     el.videoStats.textContent = "Initializing H.264 hardware encoder...";
@@ -1405,6 +1437,7 @@
         mode,
         device: state.prompterDevice,
         charsPerLine: state.charsPerLine,
+        linesCount: state.linesCount,
         previewCanvas: el.videoGenPreview,
         signal: videoAbortController.signal,
         onProgress: ({ frame, totalFrames, percent, fpsRate, etaSec, width, height, modeLabel }) => {
@@ -2487,6 +2520,11 @@
         setCharsPerLine(Number(btn.getAttribute("data-chars")));
       });
     });
+    el.linesToggle.querySelectorAll("[data-lines]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setLinesCount(Number(btn.getAttribute("data-lines")));
+      });
+    });
 
     // Global keyboard shortcuts
     window.addEventListener("keydown", handleGlobalKeydown);
@@ -2521,6 +2559,10 @@
     const savedChars = Number(localStorage.getItem("lrc_studio_chars_per_line"));
     if (Number.isFinite(savedChars) && savedChars >= 3 && savedChars <= 20) {
       state.charsPerLine = savedChars;
+    }
+    const savedLines = Number(localStorage.getItem("lrc_studio_lines_count"));
+    if (Number.isFinite(savedLines) && savedLines >= 2 && savedLines <= 12) {
+      state.linesCount = savedLines;
     }
   } catch {
     // Ignore storage errors

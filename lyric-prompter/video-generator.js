@@ -64,19 +64,21 @@
     return DEVICE_PRESETS[deviceId] || DEVICE_PRESETS.iphone;
   }
 
-  function computeLayout(deviceId = "iphone", charsPerLine = 6) {
+  function computeLayout(deviceId = "iphone", charsPerLine = 6, linesCount = 4) {
     const preset = getDevicePreset(deviceId);
     const width = preset.width;
     const height = preset.height;
     const chars = Math.max(3, Math.min(20, Number(charsPerLine) || 6));
+    const lines = Math.max(2, Math.min(12, Math.round(Number(linesCount) || 4)));
 
-    // Exact pixel-identical match to lyric_prompter.py for iPhone + 6 chars
-    if (preset.id === "iphone" && chars === 6) {
+    // Exact pixel-identical match to lyric_prompter.py for iPhone + 6 chars + 4 lines
+    if (preset.id === "iphone" && chars === 6 && lines === 4) {
       return {
         preset,
         width,
         height,
         chars,
+        linesCount: 4,
         fontSize: 215,
         topSafeMargin: 415,
         tsFontSize: 60,
@@ -92,13 +94,13 @@
     let currentTsFontSize = Math.max(30, Math.min(82, Math.round(fontSize * 0.38)));
     let topSafeMargin =
       preset.id === "iphone"
-        ? Math.round(height * 0.072) + fontSize
-        : Math.round(height * 0.06);
+        ? Math.round(height * 0.072) + Math.min(fontSize, Math.round(height * 0.07))
+        : Math.round(height * 0.055);
 
     const bottomMargin = Math.round(height * 0.045);
     const needed =
       topSafeMargin +
-      4 * (fontSize + tsFontSize + lineGap) +
+      lines * (fontSize + tsFontSize + lineGap) +
       lineGap +
       currentTsFontSize +
       bottomMargin;
@@ -106,9 +108,9 @@
     if (needed > height) {
       const avail = height - bottomMargin;
       const ratio = avail / (needed - bottomMargin);
-      fontSize = Math.max(24, Math.floor(fontSize * ratio));
-      tsFontSize = Math.max(18, Math.floor(tsFontSize * ratio));
-      lineGap = Math.max(16, Math.floor(lineGap * ratio));
+      fontSize = Math.max(22, Math.floor(fontSize * ratio));
+      tsFontSize = Math.max(16, Math.floor(tsFontSize * ratio));
+      lineGap = Math.max(14, Math.floor(lineGap * ratio));
       currentTsFontSize = Math.max(22, Math.floor(currentTsFontSize * ratio));
       topSafeMargin = Math.max(Math.round(height * 0.04), Math.floor(topSafeMargin * ratio));
     }
@@ -118,6 +120,7 @@
       width,
       height,
       chars,
+      linesCount: lines,
       fontSize,
       topSafeMargin,
       tsFontSize,
@@ -181,9 +184,9 @@
    * Returns how many leading Unicode characters fit within the active layout width
    * at the prompter's bold lyric font size.
    */
-  function measureFitCount(text, deviceId = "iphone", charsPerLine = 6) {
+  function measureFitCount(text, deviceId = "iphone", charsPerLine = 6, linesCount = 4) {
     if (!text) return 0;
-    const layout = computeLayout(deviceId, charsPerLine);
+    const layout = computeLayout(deviceId, charsPerLine, linesCount);
     const ctx = getMeasureCtx();
     ctx.font = `700 ${layout.fontSize}px ${FONT_STACK}`;
     const fitted = truncateToWidth(ctx, text, layout.width);
@@ -313,12 +316,19 @@
     ctx.fillRect(0, 0, layout.width, layout.height);
 
     const getLine = (idx) => (idx >= 0 && idx < lines.length ? lines[idx] : null);
-    const slots = [
-      { entry: getLine(lineIdx - 1), weight: 300, color: GREY_COLOR },
-      { entry: getLine(lineIdx), weight: 700, color: "#ffffff" },
-      { entry: getLine(lineIdx + 1), weight: 300, color: "#ffffff" },
-      { entry: getLine(lineIdx + 2), weight: 300, color: "#ffffff" },
-    ];
+    const count = layout.linesCount || 4;
+    // Slot 0 = previous line (grey), Slot 1 = current line (bold white), remaining = upcoming lines
+    const slots = [];
+    for (let s = 0; s < count; s++) {
+      const offset = s - 1;
+      if (s === 0) {
+        slots.push({ entry: getLine(lineIdx + offset), weight: 300, color: GREY_COLOR });
+      } else if (s === 1) {
+        slots.push({ entry: getLine(lineIdx + offset), weight: 700, color: "#ffffff" });
+      } else {
+        slots.push({ entry: getLine(lineIdx + offset), weight: 300, color: "#ffffff" });
+      }
+    }
 
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
@@ -343,7 +353,7 @@
       }
 
       y += layout.fontSize + layout.tsFontSize + layout.lineGap;
-      if (i < 3) {
+      if (i < slots.length - 1) {
         dividers.push(y - layout.lineGap / 2);
       }
     }
@@ -374,9 +384,9 @@
   /**
    * Render a scaled proportional live preview directly onto a UI <canvas>.
    */
-  function renderPreview(canvas, { lines, activeIdx, currentTime = 0, device = "iphone", charsPerLine = 6 }) {
+  function renderPreview(canvas, { lines, activeIdx, currentTime = 0, device = "iphone", charsPerLine = 6, linesCount = 4 }) {
     if (!canvas) return null;
-    const layout = computeLayout(device, charsPerLine);
+    const layout = computeLayout(device, charsPerLine, linesCount);
 
     // Choose crisp retina canvas backing dimensions preserving exact device aspect ratio
     const maxW = 640;
@@ -415,6 +425,7 @@
     mode = "vfr-1s",
     device = "iphone",
     charsPerLine = 6,
+    linesCount = 4,
     trailingDuration = DEFAULT_TRAILING_DURATION,
     previewCanvas = null,
     signal = null,
@@ -425,7 +436,7 @@
     }
 
     const modeConfig = SPEED_MODES[mode] || SPEED_MODES["vfr-1s"];
-    const layout = computeLayout(device, charsPerLine);
+    const layout = computeLayout(device, charsPerLine, linesCount);
 
     const sorted = [...lines].sort((a, b) => a.time - b.time);
     const segments = [];
@@ -498,7 +509,7 @@
     let lastKeyTime = -999;
     let currentTsY =
       layout.topSafeMargin +
-      4 * (layout.fontSize + layout.tsFontSize + layout.lineGap) +
+      layout.linesCount * (layout.fontSize + layout.tsFontSize + layout.lineGap) +
       layout.lineGap;
 
     try {
