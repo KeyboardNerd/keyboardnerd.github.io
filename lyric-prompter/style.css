@@ -936,49 +936,28 @@ kbd {
 }
 
 .device-stage {
-  background: radial-gradient(circle at center, #141926 0%, #090b10 100%);
+  background: #0b0e16;
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 12px;
+  padding: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 270px;
+  min-height: 250px;
+  overflow: hidden;
 }
 
 .device-bezel {
-  background: #000;
-  border: 2px solid #3a4661;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-  overflow: hidden;
-  transition: width 0.18s ease, height 0.18s ease, border-radius 0.18s ease;
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.device-bezel[data-device="iphone"] {
-  width: 132px;
-  height: 286px;
-  border-radius: 20px;
-}
-
-.device-bezel[data-device="ipad-portrait"] {
-  width: 210px;
-  height: 280px;
-  border-radius: 14px;
-}
-
-.device-bezel[data-device="ipad-landscape"] {
-  width: 320px;
-  height: 240px;
-  border-radius: 14px;
+  max-width: 100%;
 }
 
 #prompter-preview-canvas {
-  width: 100%;
-  height: 100%;
   display: block;
+  max-width: 100%;
+  height: auto;
 }
 
 /* Global Shift Card */

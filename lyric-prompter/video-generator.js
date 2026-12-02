@@ -168,16 +168,24 @@
     return _measureCtx;
   }
 
-  function truncateToWidth(ctx, text, maxWidth) {
-    if (!text) return "";
+  function splitVisibleAndOverflow(ctx, text, maxWidth) {
+    if (!text) return { visible: "", overflow: "" };
     const chars = Array.from(text);
-    let best = "";
+    let fitLen = 0;
     for (let i = 1; i <= chars.length; i++) {
       const candidate = chars.slice(0, i).join("");
       if (ctx.measureText(candidate).width > maxWidth) break;
-      best = candidate;
+      fitLen = i;
     }
-    return (best || chars[0]).trimEnd();
+    if (fitLen === 0) fitLen = 1;
+    const rawVisible = chars.slice(0, fitLen).join("");
+    const visible = rawVisible.trimEnd();
+    const overflow = chars.slice(fitLen).join("");
+    return { visible, overflow };
+  }
+
+  function truncateToWidth(ctx, text, maxWidth) {
+    return splitVisibleAndOverflow(ctx, text, maxWidth).visible;
   }
 
   /**
@@ -381,28 +389,81 @@
     ctx.fillText(formatLiveClock(seconds, clockFormat), layout.width / 2, currentTsY);
   }
 
+  function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  }
+
   /**
-   * Render a scaled proportional live preview directly onto a UI <canvas>.
+   * Render a scaled proportional live preview directly onto a UI <canvas>,
+   * showing the device screen on the left and any cut-off characters in grey
+   * extending outside the right edge of the screen.
    */
   function renderPreview(canvas, { lines, activeIdx, currentTime = 0, device = "iphone", charsPerLine = 6, linesCount = 4 }) {
     if (!canvas) return null;
     const layout = computeLayout(device, charsPerLine, linesCount);
 
-    // Choose crisp retina canvas backing dimensions preserving exact device aspect ratio
-    const maxW = 640;
-    const maxH = 600;
-    const fitScale = Math.min(maxW / layout.width, maxH / layout.height);
-    const targetW = Math.round(layout.width * fitScale);
-    const targetH = Math.round(layout.height * fitScale);
+    // Extra logical width to the right of the device screen to show cut-off characters
+    const gutterRatio =
+      layout.preset.id === "iphone"
+        ? 1.45
+        : layout.preset.id === "ipad-portrait"
+          ? 0.8
+          : 0.55;
+    const screenPad = Math.round(layout.width * 0.04);
+    const gutterWidth = Math.round(layout.width * gutterRatio);
+    const totalLogicalW = screenPad + layout.width + gutterWidth;
+    const totalLogicalH = screenPad * 2 + layout.height;
 
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    // Fit cleanly inside the preview stage with retina (2x) crispness
+    const targetCssH =
+      layout.preset.id === "iphone"
+        ? 290
+        : layout.preset.id === "ipad-portrait"
+          ? 280
+          : 226;
+    const maxCssW = 460;
+    const cssScale = Math.min(maxCssW / totalLogicalW, targetCssH / totalLogicalH);
+    const cssW = Math.round(totalLogicalW * cssScale);
+    const cssH = Math.round(totalLogicalH * cssScale);
+    const dpr = Math.min(2, window.devicePixelRatio || 2);
+    const backingW = Math.round(cssW * dpr);
+    const backingH = Math.round(cssH * dpr);
+
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
     }
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = "auto";
 
+    const scale = backingW / totalLogicalW;
     const ctx = canvas.getContext("2d", { alpha: false });
     ctx.save();
-    ctx.setTransform(fitScale, 0, 0, fitScale, 0, 0);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+
+    // Stage background
+    ctx.fillStyle = "#0b0e16";
+    ctx.fillRect(0, 0, totalLogicalW, totalLogicalH);
+
+    const screenX = screenPad;
+    const screenY = screenPad;
+    const cornerRadius = layout.preset.id === "iphone" ? 130 : 84;
+
+    // Draw clipped device screen contents (100% identical to exported MP4)
+    ctx.save();
+    drawRoundedRectPath(ctx, screenX, screenY, layout.width, layout.height, cornerRadius);
+    ctx.clip();
+    ctx.translate(screenX, screenY);
+
+    let hasAnyCutoff = false;
+    const cutoffs = []; // Array<{ y, text, weight, isPrev }>
 
     if (!lines || lines.length === 0) {
       drawTitleFrame(ctx, "Upload .lrc or Search", layout);
@@ -410,6 +471,79 @@
       const idx = Math.max(0, Math.min(lines.length - 1, activeIdx));
       const currentTsY = drawLyricsBase(ctx, lines, idx, layout);
       drawLiveTimestamp(ctx, currentTsY, Math.max(0, currentTime), "sec", layout);
+
+      // Compute exact overflow tails for each visible slot
+      const count = layout.linesCount || 4;
+      let y = layout.topSafeMargin;
+      for (let s = 0; s < count; s++) {
+        const lineIdx = idx + (s - 1);
+        const entry = lineIdx >= 0 && lineIdx < lines.length ? lines[lineIdx] : null;
+        if (entry && entry.text) {
+          const weight = s === 1 ? 700 : 300;
+          ctx.font = `${weight} ${layout.fontSize}px ${FONT_STACK}`;
+          const { overflow } = splitVisibleAndOverflow(ctx, entry.text, layout.width);
+          if (overflow) {
+            hasAnyCutoff = true;
+            cutoffs.push({ y, text: overflow, weight, isPrev: s === 0 });
+          }
+        }
+        y += layout.fontSize + layout.tsFontSize + layout.lineGap;
+      }
+    }
+    ctx.restore();
+
+    // Draw device bezel outline
+    drawRoundedRectPath(ctx, screenX, screenY, layout.width, layout.height, cornerRadius);
+    ctx.strokeStyle = "#465578";
+    ctx.lineWidth = Math.max(12, Math.round(layout.width * 0.012));
+    ctx.stroke();
+
+    // Draw cut-off characters in grey outside the right edge of the device screen
+    if (hasAnyCutoff) {
+      const cutX = screenX + layout.width;
+      const textStartX = cutX + Math.round(layout.width * 0.045);
+
+      // Subtle dashed cut-off indicator along the right screen edge
+      ctx.save();
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.55)";
+      ctx.lineWidth = Math.max(8, Math.round(layout.width * 0.008));
+      ctx.setLineDash([28, 22]);
+      ctx.beginPath();
+      ctx.moveTo(cutX, screenY + cornerRadius * 0.7);
+      ctx.lineTo(cutX, screenY + layout.height - cornerRadius * 0.7);
+      ctx.stroke();
+      ctx.restore();
+
+      // Tiny "CUT OFF" label at the top of the overflow area
+      const labelSize = Math.max(48, Math.round(layout.tsFontSize * 0.95));
+      ctx.font = `700 ${labelSize}px ${FONT_STACK}`;
+      ctx.fillStyle = "rgba(245, 158, 11, 0.75)";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText("✂ CUT OFF", textStartX, screenY + Math.round(layout.topSafeMargin * 0.35));
+
+      // Draw each line's cut-off characters aligned with its row inside the screen
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cutX, screenY, gutterWidth, layout.height);
+      ctx.clip();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      for (const item of cutoffs) {
+        ctx.font = `${item.weight} ${layout.fontSize}px ${FONT_STACK}`;
+        ctx.fillStyle = item.isPrev ? "rgba(120, 130, 150, 0.28)" : "rgba(165, 178, 202, 0.45)";
+        ctx.fillText(item.text, textStartX, screenY + item.y);
+      }
+
+      // Soft right-edge fade in case the cut-off text is very long
+      const fadeW = Math.round(gutterWidth * 0.18);
+      const grad = ctx.createLinearGradient(totalLogicalW - fadeW, 0, totalLogicalW, 0);
+      grad.addColorStop(0, "rgba(11, 14, 22, 0)");
+      grad.addColorStop(1, "rgba(11, 14, 22, 1)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(totalLogicalW - fadeW, screenY, fadeW, layout.height);
+      ctx.restore();
     }
 
     ctx.restore();
