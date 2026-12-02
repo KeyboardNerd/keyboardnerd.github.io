@@ -41,6 +41,7 @@
     btnRedo: document.getElementById("btn-redo"),
     tabTimeline: document.getElementById("tab-timeline"),
     tabRaw: document.getElementById("tab-raw"),
+    btnClearSession: document.getElementById("btn-clear-session"),
     btnCopyLrc: document.getElementById("btn-copy-lrc"),
     btnDownloadLrc: document.getElementById("btn-download-lrc"),
     btnGenerateVideo: document.getElementById("btn-generate-video"),
@@ -326,12 +327,23 @@
     }
     try {
       const lrcText = state.viewMode === "raw" ? el.rawTextarea.value : serializeLrc();
+      const ytUrl = el.ytUrlInput.value.trim();
+      const isEmpty =
+        !state.title.trim() &&
+        !lrcText.trim() &&
+        !state.ytVideoId &&
+        !ytUrl &&
+        Math.abs(state.ytOffset) < 0.005;
+      if (isEmpty) {
+        localStorage.removeItem(STORAGE_SESSION_KEY);
+        return;
+      }
       const payload = {
         title: state.title,
         filename: state.filename,
         lrcText,
         viewMode: state.viewMode,
-        ytUrl: el.ytUrlInput.value.trim(),
+        ytUrl,
         ytVideoId: state.ytVideoId,
         ytOffset: state.ytOffset,
         savedAt: Date.now(),
@@ -412,6 +424,87 @@
     return true;
   }
 
+  function clearSession() {
+    const hasAnything =
+      state.lines.length > 0 ||
+      Boolean(state.ytVideoId) ||
+      Boolean(state.title.trim()) ||
+      el.rawTextarea.value.trim().length > 0 ||
+      el.ytUrlInput.value.trim().length > 0;
+    if (!hasAnything) return;
+
+    if (!window.confirm("Clear current lyrics, song title, and YouTube video?")) {
+      return;
+    }
+
+    if (saveSessionTimer !== null) {
+      clearTimeout(saveSessionTimer);
+      saveSessionTimer = null;
+    }
+
+    // Stop live HUD loop & tear down YouTube player cleanly
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (ytPlayer) {
+      try {
+        if (typeof ytPlayer.stopVideo === "function") ytPlayer.stopVideo();
+        if (typeof ytPlayer.destroy === "function") ytPlayer.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
+      ytPlayer = null;
+    }
+    // Ensure #yt-player mount element exists inside .video-wrapper
+    const wrapper = el.videoPlaceholder.parentElement;
+    if (wrapper && !document.getElementById("yt-player")) {
+      const mount = document.createElement("div");
+      mount.id = "yt-player";
+      wrapper.insertBefore(mount, el.videoPlaceholder);
+    }
+
+    pendingVideoId = null;
+    pendingAutoPlay = false;
+    state.ytVideoId = null;
+    state.ytReady = false;
+    state.ytPlaying = false;
+    state.lastYtTime = 0;
+    state.ytOffset = 0;
+
+    state.title = "";
+    state.filename = "";
+    state.metadata = [];
+    state.lines = [];
+    state.undoStack = [];
+    state.redoStack = [];
+    state.activeIdx = -1;
+    lastRenderedActiveIdx = -999;
+
+    el.songTitleInput.value = "";
+    el.rawTitleInput.value = "";
+    el.rawTextarea.value = "";
+    el.ytUrlInput.value = "";
+    el.globalSearchInput.value = "";
+    el.replaceFindInput.value = "";
+    el.replaceWithInput.value = "";
+    el.videoPlaceholder.hidden = false;
+    el.btnPlayPause.disabled = true;
+    updatePlayButton();
+
+    try {
+      localStorage.removeItem(STORAGE_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    setViewMode("timeline");
+    updateYtOffsetUi();
+    renderAll();
+    updateLiveHud();
+    showToast("Cleared session", "success");
+  }
+
   // =========================================================================
   // YouTube IFrame Player API
   // =========================================================================
@@ -479,6 +572,7 @@
       updateYtOffsetUi();
     }
 
+    updateHeaderButtons();
     saveSessionNow();
 
     if (window.location.protocol === "file:") {
@@ -753,6 +847,7 @@
     if (sourceInput !== el.rawTitleInput) {
       el.rawTitleInput.value = state.title;
     }
+    updateHeaderButtons();
     scheduleSaveSession();
   }
 
@@ -767,8 +862,14 @@
   function updateHeaderButtons() {
     const hasRawText = state.viewMode === "raw" && el.rawTextarea.value.trim().length > 0;
     const hasLines = state.lines.length > 0 || state.metadata.length > 0 || hasRawText;
+    const hasSession =
+      hasLines ||
+      Boolean(state.ytVideoId) ||
+      Boolean(state.title.trim()) ||
+      el.ytUrlInput.value.trim().length > 0;
     el.btnUndo.disabled = state.undoStack.length === 0;
     el.btnRedo.disabled = state.redoStack.length === 0;
+    el.btnClearSession.disabled = !hasSession;
     el.btnCopyLrc.disabled = !hasLines;
     el.btnDownloadLrc.disabled = !hasLines;
     el.btnGenerateVideo.disabled = state.lines.length === 0 && !hasRawText;
@@ -2144,6 +2245,7 @@
       applyRawTextarea(false);
       setViewMode("timeline");
     });
+    el.btnClearSession.addEventListener("click", clearSession);
     el.btnCopyLrc.addEventListener("click", copyLrcToClipboard);
     el.btnDownloadLrc.addEventListener("click", downloadLrc);
     el.btnGenerateVideo.addEventListener("click", openAndGenerateVideo);
