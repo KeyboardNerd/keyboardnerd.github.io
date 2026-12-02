@@ -95,9 +95,13 @@
           </div>
 
           <div class="bili-hint-bar" id="bili-hint-bar" hidden>
-            <span class="bili-badge">B站</span>
-            <span class="bili-hint-text">点视频播放后按 <kbd>Space</kbd> 启动同步计时（点击歌词 ▶ 可跳至对应秒数）</span>
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-bili-jump-now" title="Reload Bilibili player at current sync clock time">同步跳至当前秒</button>
+            <span class="bili-badge">B站手动同步</span>
+            <span class="bili-hint-text">B站外链不对外提供实时进度；视频出声时按 <kbd>Space</kbd> 启停秒表，或输入当前进度校准：</span>
+            <form id="bili-sync-form" class="bili-sync-form">
+              <input type="text" id="bili-sync-time-input" class="text-input mono bili-sync-input" placeholder="01:23" aria-label="Set Bilibili sync clock">
+              <button type="submit" class="btn btn-sm btn-secondary">校准</button>
+            </form>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-bili-jump-now" title="Reload Bilibili player at current sync clock second">跳转B站</button>
           </div>
 
           <!-- Transport & Live Timestamp HUD -->

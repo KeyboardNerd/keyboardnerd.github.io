@@ -503,6 +503,19 @@ kbd {
   min-width: 180px;
 }
 
+.bili-sync-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bili-sync-input {
+  width: 68px;
+  padding: 4px 6px;
+  font-size: 12px;
+  text-align: center;
+}
+
 .bili-search-box {
   display: flex;
   flex-direction: column;

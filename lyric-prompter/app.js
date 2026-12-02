@@ -59,6 +59,8 @@
     ytUrlInput: document.getElementById("yt-url-input"),
     videoPlaceholder: document.getElementById("video-placeholder"),
     biliHintBar: document.getElementById("bili-hint-bar"),
+    biliSyncForm: document.getElementById("bili-sync-form"),
+    biliSyncTimeInput: document.getElementById("bili-sync-time-input"),
     btnBiliJumpNow: document.getElementById("btn-bili-jump-now"),
     hudLrcTime: document.getElementById("hud-lrc-time"),
     hudYtWrap: document.getElementById("hud-yt-wrap"),
@@ -731,13 +733,17 @@
 
     teardownVideoPlayers();
 
+    // Bilibili's ?t= parameter only accepts whole seconds; keep stopwatch aligned to the exact same second
+    // and keep stopwatch paused until user presses Space when Bilibili actually starts playing after buffering.
+    const quantizedStart = startTime >= 1 ? Math.floor(startTime) : 0;
+
     state.videoPlatform = "bilibili";
     state.ytVideoId = null;
     state.biliInfo = { ...info };
-    state.biliBaseTime = Math.max(0, startTime);
-    state.lastYtTime = state.biliBaseTime;
-    state.biliStartWall = autoPlay ? performance.now() : null;
-    state.ytPlaying = autoPlay;
+    state.biliBaseTime = quantizedStart;
+    state.lastYtTime = quantizedStart;
+    state.biliStartWall = null;
+    state.ytPlaying = false;
     state.ytReady = true;
 
     if (resetOffset && isDifferentVideo) {
@@ -747,7 +753,7 @@
 
     const wrapper = el.videoPlaceholder.parentElement;
     biliIframe = document.createElement("iframe");
-    biliIframe.src = buildBiliEmbedUrl(info, { startTime, autoPlay });
+    biliIframe.src = buildBiliEmbedUrl(info, { startTime: quantizedStart, autoPlay });
     biliIframe.setAttribute("scrolling", "no");
     biliIframe.setAttribute("frameborder", "0");
     biliIframe.setAttribute("allowfullscreen", "true");
@@ -760,10 +766,15 @@
     updatePlayButton();
     startTimeLoop();
     updateHeaderButtons();
+    updateLiveHud();
     saveSessionNow();
 
-    if (!isRestoringSession && startTime === 0) {
-      showToast(`已加载 B站视频 ${info.id} — 点击视频播放后按 Space 启动同步计时`, "success");
+    if (!isRestoringSession) {
+      if (quantizedStart > 0) {
+        showToast(`B站已跳至 ${formatTimestamp(quantizedStart)}，出声时按 Space 启动同步秒表`);
+      } else {
+        showToast(`已加载 B站 ${info.id} — 点击视频播放后按 Space 启动同步秒表`, "success");
+      }
     }
   }
 
@@ -2631,6 +2642,21 @@
       e.preventDefault();
       el.ytUrlInput.blur();
       loadVideoFromInput(el.ytUrlInput.value);
+    });
+    el.biliSyncForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (state.videoPlatform !== "bilibili") return;
+      const parsed = parseTimestampInput(el.biliSyncTimeInput.value);
+      if (parsed === null) {
+        showToast("请输入有效时间，如 01:23 或 83.5", "error");
+        return;
+      }
+      state.biliBaseTime = parsed;
+      state.lastYtTime = parsed;
+      if (state.ytPlaying) state.biliStartWall = performance.now();
+      el.biliSyncTimeInput.blur();
+      updateLiveHud();
+      showToast(`同步秒表已校准至 ${formatTimestamp(parsed)}`, "success");
     });
     el.btnBiliJumpNow.addEventListener("click", () => {
       if (state.videoPlatform === "bilibili" && state.biliInfo) {
